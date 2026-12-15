@@ -7,7 +7,6 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Input;
-using System.Speech.Synthesis;
 using System.Xml.Serialization;
 using WPath=System.Windows.Shapes.Path;
 
@@ -17,8 +16,9 @@ public class Memory {
 public class Record {
  public Memory[] cards=Enumerable.Range(0,92).Select(i=>new Memory()).ToArray();
  public DateTime date; public int today,xp; public bool quiet,pet=true;
+ public List<StudyAnswer> history=new List<StudyAnswer>();
 }
-class Kanabi:Window {
+partial class Kanabi:Window {
  const string hira="あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん";
  const string kata="アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン";
  const string letters=hira+kata;
@@ -37,7 +37,7 @@ class Kanabi:Window {
  static string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"study.xml");
  XmlSerializer xml=new XmlSerializer(typeof(Record));
  Random rng=new Random();
- StackPanel panel; Window buddy; SpeechSynthesizer voice;
+ StackPanel panel; Window buddy;
  Action enter; Action<int> choose;
  int known {get{return data.cards.Count(m=>m.tries>0);}}
  string Sound(int i){return sounds[i%46];}
@@ -82,11 +82,13 @@ class Kanabi:Window {
  for(int i=0;i<16;i++){var f=T("❀",13,"FFF1EE");Canvas.SetLeft(f,(i*137)%745);Canvas.SetTop(f,(i*53)%138);c.Children.Add(f);Float(f,10+i);}
  var cat=Cat();Canvas.SetLeft(cat,330);Canvas.SetTop(cat,113);c.Children.Add(cat);return c;}
  void Page(){
+ StopRecording(); StopAudio(); audioStatus=null;
  enter=null;choose=null;
  panel=new StackPanel{Width=760,Height=650,Background=B("F5F2FC")};
  Content=new Viewbox{Child=panel};
  var r=Row();Btn(r,"K A N A B I    /    마을",Home,false,210);Btn(r,"글자 도감",()=>Book(0),false,140);
- Btn(r,"설정",Settings,false,100);r.Children.Add(T("   Lv. "+(1+data.xp/50)+"    ·    "+data.xp+" XP",17,"7052BB")); }
+ Btn(r,"달력",()=>StudyCalendar(DateTime.Today),false,86);
+ Btn(r,"설정",Settings,false,86);r.Children.Add(T("   Lv. "+(1+data.xp/50)+"    ·    "+data.xp+" XP",17,"7052BB")); }
  void Day(){if(data.date!=DateTime.Today){data.today=0;data.date=DateTime.Today;}}
  void Home(){
  Day();Page();panel.Children.Add(Village());
@@ -103,10 +105,6 @@ class Kanabi:Window {
  panel.Children.Add(T("글자를 눌러 발음과 단어를 확인하세요   ·   보라색은 풀어 본 글자",15));
  for(int j=0;j<6;j++){var r=Row();for(int n=j*8;n<Math.Min(46,j*8+8);n++){int i=n+46*k;Btn(r,letters[i]+"  "+Sound(i),()=>Card(i,true),data.cards[i].tries>0,80,18);}}
  panel.Children.Add(T("を · ヲ는 보통 ‘오’로 읽어요.  ん · ン은 뒤따르는 소리에 따라 달라져요.",14));}
- void Speak(string word){
- try{if(voice==null){voice=new SpeechSynthesizer();var name=voice.GetInstalledVoices().First(v=>v.Enabled&&v.VoiceInfo.Culture.Name=="ja-JP").VoiceInfo.Name;voice.SelectVoice(name);voice.Rate=-2;}
- voice.SpeakAsyncCancelAll();voice.SpeakAsync(word);}
- catch{voice=null;MessageBox.Show("사용 가능한 일본어 음성이 없어요. Windows 언어 설정에서 일본어 음성 팩을 설치한 뒤 다시 시도해 주세요. 이 앱은 데스크톱용 일본어 음성을 사용합니다.");}}
  Queue<int> queue=new Queue<int>();int total,score,mode;
  void Start(int count,int kind){
  mode=kind;var all=Enumerable.Range(0,92);var seen=all.Where(i=>data.cards[i].tries>0);
@@ -122,28 +120,32 @@ class Kanabi:Window {
  panel.Children.Add(T("오늘 정답 "+data.today+"개   ·   오늘도 한 걸음!"));
  enter=()=>Start(3,mode);Btn(Row(),"3문제 더   ↵",enter,true);Btn(Row(),"오늘은 여기까지",Home);return;}
  int i=queue.Dequeue();if(data.cards[i].tries==0)Card(i,false);else Quiz(i);}
- void Card(int i,bool book){
+ void Card(int i,bool book,Action back=null){
  Page();var m=data.cards[i];string[] ex=examples[i].Split('/');
  panel.Children.Add(T((i<46?"히라가나":"가타카나")+"    /    "+(book?"정답 "+m.hits+" · 시도 "+m.tries:"새 글자"),17,"8056AD"));
  var glyph=T(letters[i].ToString(),114);panel.Children.Add(glyph);Float(glyph,-6);
  panel.Children.Add(T(Sound(i),28));panel.Children.Add(T(ex[0]+"    ·    "+ex[1],25,"7551AC"));
- var r=Row();Btn(r,"▷  글자 듣기",()=>Speak(letters[i].ToString()));Btn(r,"▷  단어 듣기",()=>Speak(ex[0]));
- enter=()=>{if(book)Book(i/46);else Quiz(i);};Btn(Row(),book?"도감으로":"기억했어!   ↵",enter,true,280);}
- int[] Options(int i,bool reverse){
+ AddVoiceControls(i);
+ enter=()=>{if(back!=null)back();else if(book)Book(i/46);else Quiz(i);};Btn(Row(),back!=null?"기록으로":book?"도감으로":"기억했어!   ↵",enter,true,280);}
+ int[] Options(int i){
  var list=new List<int>{i};
  foreach(int j in Enumerable.Range(i/46*46,46).OrderBy(x=>rng.Next())){
- if(j!=i&&(!reverse||list.All(x=>Sound(x)!=Sound(j))))list.Add(j);if(list.Count==3)break;}
+ if(j!=i&&list.All(x=>Sound(x)!=Sound(j)))list.Add(j);if(list.Count==3)break;}
  return list.OrderBy(x=>rng.Next()).ToArray();}
  void Quiz(int i){
  Page();bool reverse=data.cards[i].tries%2==1;
- panel.Children.Add(T((total-queue.Count)+" / "+total+"     ·     "+(reverse?"이 글자의 소리는?":"이 소리에 맞는 글자는?"),21));
- panel.Children.Add(Cat());panel.Children.Add(T(reverse?letters[i].ToString():Sound(i),75));
- var r=Row();var opts=Options(i,reverse);
+ bool listening=!reverse&&data.cards[i].tries>0;
+ panel.Children.Add(T((total-queue.Count)+" / "+total+"     ·     "+(listening?"들리는 글자를 골라 보세요":reverse?"이 글자의 소리는?":"이 소리에 맞는 글자는?"),21));
+ panel.Children.Add(Cat());
+ if(listening) AddListeningPrompt(i);
+ else panel.Children.Add(T(reverse?letters[i].ToString():Sound(i),75));
+ var r=Row();var opts=Options(i);
  choose=n=>{choose=null;Answer(i,opts[n]);};
  for(int n=0;n<3;n++){int k=n;Btn(r,reverse?Sound(opts[n]):letters[opts[n]].ToString(),()=>{if(choose!=null)choose(k);},false,150,40);}
  panel.Children.Add(T("숫자 키   1    2    3",16,"85739F"));}
  void Grade(int i,bool ok){
  Day();var m=data.cards[i];m.tries++;
+ data.history.Add(new StudyAnswer{Date=DateTime.Today,Card=i,Correct=ok});
  if(ok){m.hits++;data.today++;data.xp+=5;if(m.due<=DateTime.Now){m.level=Math.Min(5,m.level+1);m.due=DateTime.Now.AddDays(new[]{0,1,3,7,14,30}[m.level]);}}
  else{m.level=0;m.due=DateTime.Now.AddMinutes(3);}}
  void Answer(int i,int picked){
@@ -155,7 +157,7 @@ class Kanabi:Window {
  enter=Next;Btn(Row(),queue.Count==0?"결과 보기   ↵":"다음   ↵",Next,true,250);}
  void Settings(){Page();panel.Children.Add(T("학습 환경",27));Btn(Row(),"움직임   "+(data.quiet?"꺼짐":"켜짐"),()=>{data.quiet=!data.quiet;Save();Settings();});
  Btn(Row(),"최소화 시 고양이   "+(data.pet?"켜짐":"꺼짐"),()=>{data.pet=!data.pet;Save();Settings();},false,270);
- panel.Children.Add(T("정답을 맞힌 글자는 1 · 3 · 7 · 14 · 30일 간격으로 복습해요.\n틀린 글자는 3분 뒤 복습 목록에 다시 들어와요.\n\nEnter  진행     /     1~3  답 선택     /     Esc  마을로\n\n기록은 실행 파일 옆 study.xml에 저장해요.",16));Btn(Row(),"마을로",Home,true);}
+ panel.Children.Add(T("정답을 맞힌 글자는 1 · 3 · 7 · 14 · 30일 간격으로 복습해요.\n틀린 글자는 3분 뒤 복습 목록에 다시 들어와요.\n\nEnter  진행     /     1~3  답 선택     /     Esc  마을로\n\n기록은 실행 파일 옆 study.xml에 저장해요.\n일본어 음성  VOICEVOX:ずんだもん",16));Btn(Row(),"마을로",Home,true);}
  void Save(){try{using(var stream=File.Create(file+".tmp"))xml.Serialize(stream,data);if(File.Exists(file))File.Replace(file+".tmp",file,file+".bak");else File.Move(file+".tmp",file);}
  catch(Exception e){MessageBox.Show("저장 실패  "+e.Message);}}
  void Mini(){
@@ -167,17 +169,29 @@ class Kanabi:Window {
  Title="카나비   ·   KANABI";Width=800;Height=720;MinWidth=490;MinHeight=450;WindowStartupLocation=WindowStartupLocation.CenterScreen;Background=B("F5F2FC");FontFamily=new FontFamily("Malgun Gothic");
  if(!test&&File.Exists(file))using(var f=File.OpenRead(file))data=(Record)xml.Deserialize(f);
  PreviewKeyDown+=(s,e)=>{if(e.IsRepeat)return;if(e.Key==Key.Escape)Home();else if(e.Key==Key.Enter&&enter!=null)enter();else if(choose!=null&&e.Key>=Key.D1&&e.Key<=Key.D3)choose(e.Key-Key.D1);};
- StateChanged+=(s,e)=>{if(WindowState==WindowState.Minimized)Mini();else if(buddy!=null)buddy.Close();};
- Closed+=(s,e)=>{if(buddy!=null)buddy.Close();if(voice!=null)voice.Dispose();};Home();}
+ StateChanged+=(s,e)=>{if(WindowState==WindowState.Minimized){StopAudio();Mini();}else if(buddy!=null)buddy.Close();};
+ Closed+=(s,e)=>{if(buddy!=null)buddy.Close(); StopRecording(); StopAudio(); if(audio!=null)audio.Dispose();};Home();}
  [STAThread]static int Main(string[] args){
  bool test=args.Contains("--test");
  try{var app=new Application();var w=new Kanabi(test);
  if(test){
  file=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".xml"); w.Start(3,-1);w.enter();w.Answer(0,1);w.enter();w.enter();w.Answer(1,1);w.Next();w.Answer(2,2);w.Next();w.Answer(0,0);w.Next();using(var f=File.OpenRead(file)){var d=(Record)w.xml.Deserialize(f); if(d.today!=3||d.cards[0].tries!=2||w.queue.Count!=0)throw new Exception("session");} File.Delete(file);File.Delete(file+".bak"); w.data=new Record();
  if(w.examples.Length!=92||w.sounds.Length!=46)throw new Exception("count");
- for(int i=0;i<92;i++){if(!w.examples[i].Split('/')[0].Contains(letters[i]))throw new Exception("word "+i);w.Options(i,true);w.Grade(i,true);}
+ for(int i=0;i<92;i++){
+  foreach(bool word in new[]{false,true})
+   using(var clip=w.OpenClip(i,word))
+    if(clip.ReadByte()!=82||clip.ReadByte()!=73||clip.ReadByte()!=70||clip.ReadByte()!=70)throw new Exception("wave");
+ }
+ if(!w.MatchesWord(23,"猫。")||!w.MatchesWord(23,"ネコ")||w.MatchesWord(23,"犬"))throw new Exception("word comparison");
+ w.Grade(0,true);w.Grade(1,false);w.Grade(0,false);
+ var history=w.AnswersOn(DateTime.Today);
+ if(history.Length!=3||history.Count(entry=>entry.Correct)!=1)throw new Exception("history");
+ w.StudyCalendar(DateTime.Today);w.StudyDay(DateTime.Today);w.ReviewDay(history);
+ if(w.total!=2)throw new Exception("history review");
+ w.data=new Record();
+ for(int i=0;i<92;i++){if(!w.examples[i].Split('/')[0].Contains(letters[i]))throw new Exception("word "+i);w.Options(i);w.Grade(i,true);}
  w.Book(1);w.Start(3,2);w.Home();w.Measure(new Size(800,720));w.Arrange(new Rect(0,0,800,720));w.UpdateLayout();
- using(var stream=new MemoryStream()){w.xml.Serialize(stream,w.data);stream.Position=0;if(((Record)w.xml.Deserialize(stream)).cards[91].hits!=1)throw new Exception("save");}
+ using(var stream=new MemoryStream()){w.xml.Serialize(stream,w.data);stream.Position=0;var saved=(Record)w.xml.Deserialize(stream);if(saved.cards[91].hits!=1||saved.history.Count!=92)throw new Exception("save");}
  return 0;}
  return app.Run(w);}
  catch(Exception e){if(test)Console.Error.WriteLine(e);else MessageBox.Show(e.Message);return 1;}}
