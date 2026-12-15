@@ -1,0 +1,6 @@
+study.xml*
+*.log
+*.pdb
+.vs/
+bin/
+obj/
